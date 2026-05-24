@@ -12,11 +12,9 @@ namespace Helper.DBHelper
         //https://testing.esnep.com/elitesync
 
         //public static string MainString = "Server=WIN-4FE2OU3D5GQ\SQLEXPRESS;Database=EasySchoolNew;user id=sa;password=sa@123;MultipleActiveResultSets=true;";
-        public static string MainString = "Server=WIN-PLO3PGFAQN8\\SQLEXPRESS;Database=bewellDB;user id=sa;password=sa@123;MultipleActiveResultSets=true;Encrypt=false;";
+        public static string MainString = "Server=WIN-PLO3PGFAQN8\\SQLEXPRESS;Database=ZKTEcoAttendance;user id=sa;password=sa@123;MultipleActiveResultSets=true;Encrypt=false;";
 
         //public static string ConnectionString= "Server=WIN-PLO3PGFAQN8\\SQLEXPRESS;Database=EasySchoolNew;user id=sa;password=sa@123;MultipleActiveResultSets=true;Encrypt=false;";
-
-        public static string ConnectionString = "Server=DESKTOP-TRLUODL; Database=easyfutsalDB; Trusted_Connection=True; TrustServerCertificate=True;";
 
         public static string MainConnectionString(string sname, string dbanme, string uid, string upwd)
         {

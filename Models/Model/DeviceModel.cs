@@ -19,5 +19,6 @@ namespace Models.Model
         public string? CommandId { get; set; }
         public string? Result { get; set; }
         public string? CommandText { get; set; }
+        public string? RawLine { get; set; }
     }
 }

@@ -1,4 +1,5 @@
-﻿using Helper.DBHelper;
+﻿using Dapper;
+using Helper.DBHelper;
 using Microsoft.Data.SqlClient;
 using Microsoft.Extensions.Logging;
 using Services.Interface;
@@ -19,6 +20,88 @@ namespace Services.Service
             _logger = logger;
         }
 
+        public async Task RegisterDeviceIfNotExistsAsync(string sn)
+        {
+            try
+            {
+                using var connection = DBHelper.GetConnection();
+
+                var sql = @"
+                            IF NOT EXISTS (
+                                SELECT 1
+                                FROM Devices
+                                WHERE SerialNumber = @SerialNumber
+                            )
+                            BEGIN
+                                INSERT INTO K40Devices
+                                (
+                                    SerialNumber,
+                                    DeviceName,
+                                    IsActive,
+                                    CreatedAt,
+                                    LastSeenAt
+                                )
+                                VALUES
+                                (
+                                    @SerialNumber,
+                                    @DeviceName,
+                                    1,
+                                    GETDATE(),
+                                    GETDATE()
+                                )
+                            END
+                            ";
+
+                await connection.ExecuteAsync(
+                    sql,
+                    new
+                    {
+                        SerialNumber = sn,
+                        DeviceName = $"ZKTeco-{sn}"
+                    });
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(
+                    ex,
+                    "Failed to register device => SN: {SN}",
+                    sn);
+
+                throw;
+            }
+        }
+
+        public async Task UpdateDeviceLastSeenAsync(string sn)
+        {
+            try
+            {
+                using var connection = DBHelper.GetConnection();
+
+                var sql = @"
+                            UPDATE Devices
+                            SET
+                                LastSeenAt = GETDATE()
+                            WHERE SerialNumber = @SerialNumber
+                            ";
+
+                await connection.ExecuteAsync(
+                    sql,
+                    new
+                    {
+                        SerialNumber = sn
+                    });
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(
+                    ex,
+                    "Failed updating device last seen => SN: {SN}",
+                    sn);
+
+                throw;
+            }
+        }
+
         // ---------------------------------------------------
         // Update main command status table
         // ---------------------------------------------------
@@ -35,16 +118,16 @@ namespace Services.Service
                 using var conn = DBHelper.GetConnection();
 
                 var sql = @"
-                UPDATE DeviceCommands
-                SET 
-                    Status = @Status,
-                    Result = @Result,
-                    CommandText = @CommandText,
-                    Response = @Response,
-                    UpdatedAt = GETDATE()
-                WHERE DeviceSN = @SN 
-                  AND CommandId = @CommandId
-                  AND Status = 'Pending'";
+                            UPDATE DeviceCommands
+                            SET 
+                                Status = @Status,
+                                Result = @Result,
+                                CommandText = @CommandText,
+                                Response = @Response,
+                                UpdatedAt = GETDATE()
+                            WHERE DeviceSN = @SN 
+                              AND CommandId = @CommandId
+                              AND Status = 'Pending'";
 
                 using var cmd = new SqlCommand(sql, conn);
 
@@ -92,26 +175,26 @@ namespace Services.Service
                 using var conn = DBHelper.GetConnection();
 
                 var sql = @"
-                INSERT INTO CommandLogs
-                (
-                    DeviceSN,
-                    CommandId,
-                    CommandText,
-                    Result,
-                    IsSuccess,
-                    RawResponse,
-                    CreatedAt
-                )
-                VALUES
-                (
-                    @SN,
-                    @CommandId,
-                    @CommandText,
-                    @Result,
-                    @IsSuccess,
-                    @RawResponse,
-                    GETDATE()
-                )";
+                            INSERT INTO CommandLogs
+                            (
+                                DeviceSN,
+                                CommandId,
+                                CommandText,
+                                Result,
+                                IsSuccess,
+                                RawResponse,
+                                CreatedAt
+                            )
+                            VALUES
+                            (
+                                @SN,
+                                @CommandId,
+                                @CommandText,
+                                @Result,
+                                @IsSuccess,
+                                @RawResponse,
+                                GETDATE()
+                            )";
 
                 using var cmd = new SqlCommand(sql, conn);
 

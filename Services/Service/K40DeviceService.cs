@@ -2,6 +2,7 @@
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using Models.Model;
 using Services.Interface;
 using System;
@@ -16,14 +17,17 @@ namespace Services.Service
     {
         private readonly ILogger<K40DeviceService> _logger;
         private readonly IHttpContextAccessor _httpContextAccessor;
+        private readonly IK40CommandInterface _commandService;
         private readonly IMemoryCache _cache;
 
         public K40DeviceService(ILogger<K40DeviceService> logger,
                                 IHttpContextAccessor httpContextAccessor,
+                                IK40CommandInterface commandService,
                                 IMemoryCache cache)
         {
             _logger = logger;
             _httpContextAccessor = httpContextAccessor;
+            _commandService = commandService;
             _cache = cache;
         }
 
@@ -35,16 +39,17 @@ namespace Services.Service
                 var table = query["table"].ToString();
                 var options = query["options"].ToString();
                 var pushver = query["pushver"].ToString();
+                var language = query["language"].ToString();
 
-                var httpContext = _httpContextAccessor.HttpContext;
+                var ip = GetClientIp();
 
-                //var ip = httpContext?.Connection?.RemoteIpAddress?.ToString();
-                var ip = httpContext?.Request?.Headers["X-Forwarded-For"].FirstOrDefault()
-                            ?? httpContext?.Connection?.RemoteIpAddress?.ToString();
-
+                // =========================
+                // FULL DEVICE DEBUG LOG (KEEP THIS)
+                // =========================
                 _logger.LogInformation(
-                    "K40 GET Request => SN: {SN}, table: {table}, options: {options}, pushver: {pushver}, IP: {IP}",
+                    "K40 GET Request => SN:{SN}, table:{Table}, options:{Options}, pushver:{Pushver}, IP:{IP}",
                     sn, table, options, pushver, ip);
+
 
                 if (string.IsNullOrWhiteSpace(sn))
                 {
@@ -52,39 +57,54 @@ namespace Services.Service
                     return "ERROR";
                 }
 
-                // STEP 1: Check if device exists
-                var device = await GetBySNAsync(sn);
+                // =========================
+                // DEVICE CACHE KEY
+                // =========================
+                var cacheKey = $"device_{sn}";
 
-                if (device == null)
+                Device device;
+
+                if (!_cache.TryGetValue(cacheKey, out device))
                 {
-                    // REGISTER DEVICE
-                    await RegisterAsync(new Device
+                    // =========================
+                    // UPSERT SAFE DEVICE LOAD
+                    // =========================
+                    device = await GetBySNAsync(sn);
+
+                    if (device == null)
                     {
-                        SN = sn,
-                        FirstSeenAt = DateTime.UtcNow,
-                        LastSeenAt = DateTime.UtcNow,
-                        IpAddress = ip
-                    });
+                        device = new Device
+                        {
+                            SN = sn,
+                            FirstSeenAt = DateTime.UtcNow,
+                            LastSeenAt = DateTime.UtcNow,
+                            IpAddress = ip
+                        };
 
-                    _logger.LogInformation("New device registered => SN: {SN}", sn);
-                }
-                else
-                {
-                    // UPDATE LAST SEEN
-                    device.LastSeenAt = DateTime.UtcNow;
-                    device.IpAddress = ip;
+                        await _commandService.UpsertDeviceAsync(device.SN, device.IpAddress, pushver, options, language);
 
-                    await UpdateLastSeenAsync(device);
+                        _logger.LogInformation("New device registered => SN:{SN}", sn);
+                    }
 
-                    _logger.LogInformation("Device heartbeat updated => SN: {SN}", sn);
+                    // store in cache (fast next request)
+                    _cache.Set(cacheKey, device, TimeSpan.FromMinutes(10));
                 }
 
-                /*
-                 K40 behavior notes:
-                 - Returning "OK" tells device server is alive
-                 - You can later extend this to return commands
-                */
+                // =========================
+                // HEARTBEAT UPDATE (ALWAYS UPDATE DB)
+                // =========================
+                device.LastSeenAt = DateTime.UtcNow;
+                device.IpAddress = ip;
 
+                await _commandService.UpdateDeviceHeartbeatAsync(device.SN, device.IpAddress);
+
+                // optionally refresh cache after update
+                _cache.Set(cacheKey, device, TimeSpan.FromMinutes(10));
+
+                // =========================
+                // K40 RESPONSE RULE
+                // =========================
+                // MUST return OK for device heartbeat success
                 return "OK";
             }
             catch (Exception ex)
@@ -94,66 +114,85 @@ namespace Services.Service
             }
         }
 
-        private async Task<Device?> GetBySNAsync(string sn)
-        {
-            var sql = "SELECT TOP 1 * FROM Devices WHERE SN = @sn";
-            return await DBHelper.QueryFirstOrDefaultAsync<Device>(sql, new { sn });
-        }
-
-        private async Task RegisterAsync(Device device)
-        {
-            var sql = @"
-                INSERT INTO Devices (SN, FirstSeenAt, LastSeenAt, IpAddress)
-                VALUES (@SN, @FirstSeenAt, @LastSeenAt, @IpAddress)";
-
-            await DBHelper.ExecuteAsync(sql, device);
-        }
-
-        private async Task UpdateLastSeenAsync(Device device)
-        {
-            var sql = @"
-                UPDATE Devices
-                SET LastSeenAt = @LastSeenAt,
-                    IpAddress = @IpAddress
-                WHERE SN = @SN";
-
-            await DBHelper.ExecuteAsync(sql, device);
-        }
-
-
         public async Task<string> HandleCDataPostAsync(IQueryCollection query, string body)
         {
             try
             {
                 var sn = query["SN"].ToString();
-                var table = query["table"].ToString();
+                var table = query["table"].ToString()?.ToUpper();
+                var options = query["options"].ToString();
+                var pushver = query["pushver"].ToString();
+                var language = query["language"].ToString();
 
+                var ip = GetClientIp();
+
+                // =========================
+                // VALIDATION
+                // =========================
+                if (string.IsNullOrWhiteSpace(sn))
+                {
+                    _logger.LogWarning("POST /iclock/cdata missing SN");
+                    return "ERROR";
+                }
+
+                // =========================
+                // FULL DEBUG LOGGING
+                // =========================
                 _logger.LogInformation(
-                    "K40 POST Request => SN: {SN}, table: {table}",
+                    "K40 POST Request => SN:{SN}, Table:{Table}, IP:{IP}",
                     sn,
-                    table);
+                    table,
+                    ip);
 
-                _logger.LogInformation(
-                    "Payload: {Payload}",
-                    body);
+                // Optional:
+                // Avoid logging huge biometric/template payloads
+                if (table != "BIOPHOTO" &&
+                    table != "TEMPLATEV10" &&
+                    table != "TEMPLATEV11")
+                {
+                    _logger.LogInformation(
+                        "K40 Payload => SN:{SN}, Payload:{Payload}",
+                        sn,
+                        body);
+                }
+
+                // =========================
+                // ENSURE DEVICE EXISTS
+                // (MULTI-DEVICE SAFE)
+                // =========================
+                var device = await GetOrRegisterDeviceAsync(sn, ip, pushver, options, language);
+
+                // =========================
+                // UPDATE HEARTBEAT
+                // =========================
+                device.LastSeenAt = DateTime.UtcNow;
+                device.IpAddress = ip;
+
+                await _commandService.UpdateDeviceHeartbeatAsync(device.SN, device.IpAddress);
+
+                // =========================
+                // SPLIT DEVICE LINES ONCE
+                // =========================
+                var lines = SplitDeviceLines(body);
 
                 /*
                  Common POST tables:
 
-                 ATTLOG     -> attendance logs
-                 OPERLOG    -> operation logs
-                 USERINFO   -> user info
-                 BIOPHOTO   -> biometric/photo data
-                 templatev10/templatev11 -> fingerprint templates
+                 ATTLOG         -> attendance logs
+                 OPERLOG        -> operation logs
+                 USERINFO       -> user information
+                 BIOPHOTO       -> user photo
+                 templatev10    -> fingerprint template
+                 templatev11    -> fingerprint template
                 */
 
-                switch (table?.ToUpper())
+                switch (table)
                 {
                     case "ATTLOG":
 
                         await HandleAttendanceLogsAsync(
                             sn,
-                            body);
+                            lines);
 
                         break;
 
@@ -161,7 +200,7 @@ namespace Services.Service
 
                         await HandleOperationLogsAsync(
                             sn,
-                            body);
+                            lines);
 
                         break;
 
@@ -169,14 +208,33 @@ namespace Services.Service
 
                         await HandleUserInfoAsync(
                             sn,
-                            body);
+                            lines);
+
+                        break;
+
+                    case "BIOPHOTO":
+
+                        _logger.LogInformation(
+                            "BIOPHOTO received => SN:{SN}",
+                            sn);
+
+                        break;
+
+                    case "TEMPLATEV10":
+                    case "TEMPLATEV11":
+
+                        _logger.LogInformation(
+                            "Fingerprint template received => SN:{SN}, Table:{Table}",
+                            sn,
+                            table);
 
                         break;
 
                     default:
 
                         _logger.LogWarning(
-                            "Unhandled table type: {Table}",
+                            "Unhandled POST table => SN:{SN}, Table:{Table}",
+                            sn,
                             table);
 
                         break;
@@ -197,9 +255,29 @@ namespace Services.Service
         // =========================
         // PRIVATE METHODS
         // =========================
-        private async Task HandleAttendanceLogsAsync(string sn, string body)
+        private string GetClientIp()
         {
-            var lines = SplitDeviceLines(body);
+            var httpContext = _httpContextAccessor.HttpContext;
+
+            return httpContext?.Request?.Headers["X-Forwarded-For"].FirstOrDefault()
+                   ?? httpContext?.Connection?.RemoteIpAddress?.ToString()
+                   ?? "UNKNOWN";
+        }
+        private async Task<Device?> GetBySNAsync(string sn)
+        {
+            var sql = "SELECT TOP 1 * FROM Devices WHERE SN = @sn";
+            return await DBHelper.QueryFirstOrDefaultAsync<Device>(sql, new { sn });
+        }
+
+        // =========================
+        // ATTENDANCE LOGS
+        // =========================
+        private async Task HandleAttendanceLogsAsync(
+            string sn,
+            List<string> lines)
+        {
+            if (lines == null || lines.Count == 0)
+                return;
 
             foreach (var line in lines)
             {
@@ -209,55 +287,117 @@ namespace Services.Service
 
                     if (parts.Length < 2)
                     {
-                        _logger.LogWarning("Invalid ATTLOG row: {Line}", line);
+                        _logger.LogWarning(
+                            "Invalid ATTLOG row => SN:{SN}, Line:{Line}",
+                            sn,
+                            line);
+
                         continue;
                     }
 
-                    var pin = parts[0];
-                    var timestamp = DateTime.Parse(parts[1]);
+                    var pin = parts.ElementAtOrDefault(0)?.Trim();
 
-                    var status = parts.Length > 2 ? parts[2] : "0";
-                    var verify = parts.Length > 3 ? parts[3] : "0";
-                    var workCode = parts.Length > 4 ? parts[4] : "0";
+                    if (string.IsNullOrWhiteSpace(pin))
+                    {
+                        _logger.LogWarning(
+                            "ATTLOG PIN missing => SN:{SN}, Line:{Line}",
+                            sn,
+                            line);
+
+                        continue;
+                    }
+
+                    // safer than DateTime.Parse
+                    if (!DateTime.TryParse(
+                            parts.ElementAtOrDefault(1),
+                            out var timestamp))
+                    {
+                        _logger.LogWarning(
+                            "Invalid ATTLOG timestamp => SN:{SN}, Line:{Line}",
+                            sn,
+                            line);
+
+                        continue;
+                    }
+
+                    var status = parts.ElementAtOrDefault(2) ?? "0";
+                    var verify = parts.ElementAtOrDefault(3) ?? "0";
+                    var workCode = parts.ElementAtOrDefault(4) ?? "0";
 
                     _logger.LogInformation(
-                        "ATTLOG => SN:{SN}, PIN:{PIN}, Time:{Time}, Status:{Status}",
-                        sn, pin, timestamp, status);
+                        "ATTLOG => SN:{SN}, PIN:{PIN}, Time:{Time}, Status:{Status}, Verify:{Verify}",
+                        sn,
+                        pin,
+                        timestamp,
+                        status,
+                        verify);
 
-                    // TODO: Save to DB
-                    await SaveAttendanceAsync(sn, pin, timestamp, status, verify, workCode);
+                    // IMPORTANT:
+                    // DB should enforce UNIQUE(SN, PIN, PunchTime)
+                    // to prevent duplicate attendance insertions
+
+                    await SaveAttendanceAsync(
+                        sn,
+                        pin,
+                        timestamp,
+                        status,
+                        verify,
+                        workCode);
                 }
                 catch (Exception ex)
                 {
-                    _logger.LogError(ex, "Error parsing ATTLOG line: {Line}", line);
+                    _logger.LogError(
+                        ex,
+                        "ATTLOG parsing failed => SN:{SN}, Line:{Line}",
+                        sn,
+                        line);
                 }
             }
         }
 
-        private async Task HandleOperationLogsAsync(string sn, string body)
+        // =========================
+        // OPERATION LOGS
+        // =========================
+        private async Task HandleOperationLogsAsync(
+            string sn,
+            List<string> lines)
         {
-            var lines = SplitDeviceLines(body);
+            if (lines == null || lines.Count == 0)
+                return;
 
             foreach (var line in lines)
             {
                 try
                 {
                     _logger.LogInformation(
-                        "OPERLOG => SN:{SN}, Data:{Line}",
-                        sn, line);
+                        "OPERLOG => SN:{SN}, Data:{Data}",
+                        sn,
+                        line);
 
-                    await SaveOperationLogAsync(sn, line);
+                    await SaveOperationLogAsync(
+                        sn,
+                        line);
                 }
                 catch (Exception ex)
                 {
-                    _logger.LogError(ex, "Error parsing OPERLOG line: {Line}", line);
+                    _logger.LogError(
+                        ex,
+                        "OPERLOG parsing failed => SN:{SN}, Line:{Line}",
+                        sn,
+                        line);
                 }
             }
         }
 
-        private async Task HandleUserInfoAsync(string sn, string body)
+        // =========================
+        // USERINFO
+        // =========================
+        private async Task HandleUserInfoAsync(
+            string sn,
+            List<string> lines)
         {
-            var lines = SplitDeviceLines(body);
+            if (lines == null || lines.Count == 0)
+                return;
 
             foreach (var line in lines)
             {
@@ -265,32 +405,52 @@ namespace Services.Service
                 {
                     var parts = line.Split('\t');
 
-                    if (parts.Length < 2)
+                    var pin = parts.ElementAtOrDefault(0)?.Trim();
+
+                    if (string.IsNullOrWhiteSpace(pin))
                     {
-                        _logger.LogWarning("Invalid USERINFO row: {Line}", line);
+                        _logger.LogWarning(
+                            "USERINFO PIN missing => SN:{SN}, Line:{Line}",
+                            sn,
+                            line);
+
                         continue;
                     }
 
-                    var pin = parts[0];
-                    var name = parts.Length > 1 ? parts[1] : "";
-                    var password = parts.Length > 2 ? parts[2] : "";
-                    var privilege = parts.Length > 3 ? parts[3] : "0";
-                    var cardNo = parts.Length > 4 ? parts[4] : "";
+                    var name = parts.ElementAtOrDefault(1)?.Trim() ?? "";
+                    var password = parts.ElementAtOrDefault(2)?.Trim() ?? "";
+                    var privilege = parts.ElementAtOrDefault(3)?.Trim() ?? "0";
+                    var cardNo = parts.ElementAtOrDefault(4)?.Trim() ?? "";
 
                     _logger.LogInformation(
-                        "USERINFO => SN:{SN}, PIN:{PIN}, Name:{Name}",
-                        sn, pin, name);
+                        "USERINFO => SN:{SN}, PIN:{PIN}, Name:{Name}, Privilege:{Privilege}",
+                        sn,
+                        pin,
+                        name,
+                        privilege);
 
-                    // TODO: Save/Update user in DB
-                    await SaveOrUpdateUserAsync(sn, pin, name, password, privilege, cardNo);
+                    await SaveOrUpdateUserAsync(
+                        sn,
+                        pin,
+                        name,
+                        password,
+                        privilege,
+                        cardNo);
                 }
                 catch (Exception ex)
                 {
-                    _logger.LogError(ex, "Error parsing USERINFO line: {Line}", line);
+                    _logger.LogError(
+                        ex,
+                        "USERINFO parsing failed => SN:{SN}, Line:{Line}",
+                        sn,
+                        line);
                 }
             }
         }
 
+        // =========================
+        // DEVICE LINE SPLITTER
+        // =========================
         private List<string> SplitDeviceLines(string body)
         {
             if (string.IsNullOrWhiteSpace(body))
@@ -302,24 +462,280 @@ namespace Services.Service
                 .Split('\n', StringSplitOptions.RemoveEmptyEntries)
                 .Select(x => x.Trim())
                 .Where(x => !string.IsNullOrWhiteSpace(x))
+                .Distinct()
                 .ToList();
         }
+        
 
-        private Task SaveAttendanceAsync(string sn, string pin, DateTime time, string status, string verify, string workCode)
+        // =========================
+        // DEVICE CACHE/UPSERT
+        // =========================
+        private async Task<Device> GetOrRegisterDeviceAsync(
+            string sn,
+            string ip,
+            string pushver,
+            string options,
+            string language)
         {
-            // Insert into Attendance table
-            return Task.CompletedTask;
+            var cacheKey = $"device_{sn}";
+
+            if (_cache.TryGetValue(cacheKey, out Device cached))
+                return cached;
+
+            var device = await GetBySNAsync(sn);
+
+            if (device == null)
+            {
+                device = new Device
+                {
+                    SN = sn,
+                    FirstSeenAt = DateTime.UtcNow,
+                    LastSeenAt = DateTime.UtcNow,
+                    IpAddress = ip
+                };
+
+                await _commandService.UpsertDeviceAsync(device.SN, device.IpAddress, pushver, options, language);
+
+                _logger.LogInformation(
+                    "New device registered => SN:{SN}",
+                    sn);
+            }
+
+            _cache.Set(
+                cacheKey,
+                device,
+                TimeSpan.FromMinutes(10));
+
+            return device;
         }
 
-        private Task SaveOrUpdateUserAsync(string sn, string pin, string name, string password, string privilege, string cardNo)
+        // =========================
+        // SAVE METHODS
+        // =========================
+        // =========================
+        // SAVE ATTENDANCE
+        // =========================
+        private async Task SaveAttendanceAsync(
+            string sn,
+            string pin,
+            DateTime time,
+            string status,
+            string verify,
+            string workCode)
         {
-            // Upsert into UserInfo table
-            return Task.CompletedTask;
+            try
+            {
+                /*
+                 IMPORTANT:
+                 Add UNIQUE INDEX in SQL Server:
+
+                 CREATE UNIQUE INDEX IX_Attendance_Dedup
+                 ON AttendanceLogs(SN, PIN, PunchTime);
+
+                 This prevents duplicate attendance insertions
+                 from device retries/re-pushes.
+                */
+
+                var sql = @"
+                            IF NOT EXISTS
+                            (
+                                SELECT 1
+                                FROM AttendanceLogs
+                                WHERE SN = @SN
+                                  AND PIN = @PIN
+                                  AND PunchTime = @PunchTime
+                            )
+                            BEGIN
+                                INSERT INTO AttendanceLogs
+                                (
+                                    SN,
+                                    PIN,
+                                    PunchTime,
+                                    StatusCode,
+                                    VerifyMode,
+                                    WorkCode,
+                                    CreatedAt
+                                )
+                                VALUES
+                                (
+                                    @SN,
+                                    @PIN,
+                                    @PunchTime,
+                                    @StatusCode,
+                                    @VerifyMode,
+                                    @WorkCode,
+                                    @CreatedAt
+                                )
+                            END";
+
+                await DBHelper.ExecuteAsync(sql, new
+                {
+                    SN = sn,
+                    PIN = pin,
+                    PunchTime = time,
+                    StatusCode = status,
+                    VerifyMode = verify,
+                    WorkCode = workCode,
+                    CreatedAt = DateTime.UtcNow
+                });
+
+                _logger.LogInformation(
+                    "Attendance saved => SN:{SN}, PIN:{PIN}, Time:{Time}",
+                    sn,
+                    pin,
+                    time);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(
+                    ex,
+                    "SaveAttendanceAsync failed => SN:{SN}, PIN:{PIN}",
+                    sn,
+                    pin);
+
+                throw;
+            }
         }
 
-        private Task SaveOperationLogAsync(string sn, string data)
+        // =========================
+        // SAVE OR UPDATE USER
+        // =========================
+        private async Task SaveOrUpdateUserAsync(
+            string sn,
+            string pin,
+            string name,
+            string password,
+            string privilege,
+            string cardNo)
         {
-            return Task.CompletedTask;
+            try
+            {
+                /*
+                 IMPORTANT:
+                 Add UNIQUE INDEX:
+
+                 CREATE UNIQUE INDEX IX_DeviceUsers_SN_PIN
+                 ON DeviceUsers(SN, PIN);
+                */
+
+                var sql = @"
+                            IF EXISTS
+                            (
+                                SELECT 1
+                                FROM DeviceUsers
+                                WHERE SN = @SN
+                                  AND PIN = @PIN
+                            )
+                            BEGIN
+                                UPDATE DeviceUsers
+                                SET
+                                    UserName = @UserName,
+                                    PasswordValue = @PasswordValue,
+                                    PrivilegeLevel = @PrivilegeLevel,
+                                    CardNumber = @CardNumber,
+                                    UpdatedAt = @UpdatedAt
+                                WHERE SN = @SN
+                                  AND PIN = @PIN
+                            END
+                            ELSE
+                            BEGIN
+                                INSERT INTO DeviceUsers
+                                (
+                                    SN,
+                                    PIN,
+                                    UserName,
+                                    PasswordValue,
+                                    PrivilegeLevel,
+                                    CardNumber,
+                                    CreatedAt,
+                                    UpdatedAt
+                                )
+                                VALUES
+                                (
+                                    @SN,
+                                    @PIN,
+                                    @UserName,
+                                    @PasswordValue,
+                                    @PrivilegeLevel,
+                                    @CardNumber,
+                                    @CreatedAt,
+                                    @UpdatedAt
+                                )
+                            END";
+
+                await DBHelper.ExecuteAsync(sql, new
+                {
+                    SN = sn,
+                    PIN = pin,
+                    UserName = name,
+                    PasswordValue = password,
+                    PrivilegeLevel = privilege,
+                    CardNumber = cardNo,
+                    CreatedAt = DateTime.UtcNow,
+                    UpdatedAt = DateTime.UtcNow
+                });
+
+                _logger.LogInformation(
+                    "USERINFO saved => SN:{SN}, PIN:{PIN}, Name:{Name}",
+                    sn,
+                    pin,
+                    name);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(
+                    ex,
+                    "SaveOrUpdateUserAsync failed => SN:{SN}, PIN:{PIN}",
+                    sn,
+                    pin);
+
+                throw;
+            }
+        }
+
+        // =========================
+        // SAVE OPERATION LOG
+        // =========================
+        private async Task SaveOperationLogAsync(
+            string sn,
+            string data)
+        {
+            try
+            {
+                var sql = @"
+                            INSERT INTO OperationLogs
+                            (
+                                SN,
+                                LogData,
+                                CreatedAt
+                            )
+                            VALUES
+                            (
+                                @SN,
+                                @LogData,
+                                @CreatedAt
+                            )";
+
+                await DBHelper.ExecuteAsync(sql, new
+                {
+                    SN = sn,
+                    LogData = data,
+                    CreatedAt = DateTime.UtcNow
+                });
+
+                _logger.LogInformation(
+                    "OPERLOG saved => SN:{SN}",
+                    sn);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(
+                    ex,
+                    "SaveOperationLogAsync failed => SN:{SN}",
+                    sn);
+
+                throw;
+            }
         }
     }
 }

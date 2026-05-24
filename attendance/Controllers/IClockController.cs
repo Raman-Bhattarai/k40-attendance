@@ -82,9 +82,11 @@ namespace attendance.Controllers
             try
             {
                 var result =
-                    await _unitOfWork.k40Command.HandleGetRequestAsync(Request.Query);
+                    await _unitOfWork.k40Command.HandleGetRequestAsync(
+                        HttpContext,
+                        Request.Query);
 
-                return Content(result);
+                return Content(result, "text/plain");
             }
             catch (Exception ex)
             {
@@ -92,7 +94,7 @@ namespace attendance.Controllers
                     ex,
                     "Controller GET /iclock/getrequest failed");
 
-                return Content("OK");
+                return Content("OK", "text/plain");
             }
         }
 

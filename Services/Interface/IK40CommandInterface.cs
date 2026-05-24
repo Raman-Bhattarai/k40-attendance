@@ -9,6 +9,13 @@ namespace Services.Interface
 {
     public interface IK40CommandInterface
     {
-        Task<string> HandleGetRequestAsync(IQueryCollection query);
+        Task<string> HandleGetRequestAsync(HttpContext httpContext, IQueryCollection query);
+        Task UpsertDeviceAsync(
+            string sn,
+            string? ip,
+            string? pushVersion,
+            string? options,
+            string? language);
+        Task UpdateDeviceHeartbeatAsync(string sn, string? ip = null);
     }
 }

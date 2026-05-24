@@ -8,6 +8,8 @@ namespace Services.Interface
 {
     public interface IK40CommandRepository
     {
+        Task RegisterDeviceIfNotExistsAsync(string sn);
+        Task UpdateDeviceLastSeenAsync(string sn);
         Task<bool> UpdateCommandResultAsync(
             string sn,
             string commandId,
