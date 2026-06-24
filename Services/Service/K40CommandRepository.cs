@@ -33,7 +33,7 @@ namespace Services.Service
                                 WHERE SerialNumber = @SerialNumber
                             )
                             BEGIN
-                                INSERT INTO K40Devices
+                                INSERT INTO Devices
                                 (
                                     SerialNumber,
                                     DeviceName,

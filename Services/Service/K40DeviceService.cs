@@ -101,10 +101,11 @@ namespace Services.Service
                 // optionally refresh cache after update
                 _cache.Set(cacheKey, device, TimeSpan.FromMinutes(10));
 
-                // =========================
-                // K40 RESPONSE RULE
-                // =========================
-                // MUST return OK for device heartbeat success
+                if (!string.IsNullOrEmpty(options))
+                {
+                    return BuildDeviceOptions(sn);
+                }
+
                 return "OK";
             }
             catch (Exception ex)
@@ -213,21 +214,10 @@ namespace Services.Service
                         break;
 
                     case "BIOPHOTO":
-
-                        _logger.LogInformation(
-                            "BIOPHOTO received => SN:{SN}",
-                            sn);
-
                         break;
 
                     case "TEMPLATEV10":
                     case "TEMPLATEV11":
-
-                        _logger.LogInformation(
-                            "Fingerprint template received => SN:{SN}, Table:{Table}",
-                            sn,
-                            table);
-
                         break;
 
                     default:
@@ -255,6 +245,22 @@ namespace Services.Service
         // =========================
         // PRIVATE METHODS
         // =========================
+        private string BuildDeviceOptions(string sn)
+        {
+            return $@"GET OPTION FROM: {sn}
+                ATTLOGStamp=0
+                OPERLOGStamp=0
+                ATTPHOTOStamp=0
+                USERLOGStamp=0
+                ErrorDelay=30
+                Delay=10
+                TransTimes=00:00;00:00
+                TransInterval=5
+                TransFlag=TransData AttLog OpLog EnrollUser ChgUser
+                Realtime=1
+                Encrypt=None";
+                }
+
         private string GetClientIp()
         {
             var httpContext = _httpContextAccessor.HttpContext;
@@ -343,6 +349,8 @@ namespace Services.Service
                         status,
                         verify,
                         workCode);
+
+                    await UpdateDailyAttendanceAsync(sn, pin, timestamp);
                 }
                 catch (Exception ex)
                 {
@@ -510,9 +518,6 @@ namespace Services.Service
         }
 
         // =========================
-        // SAVE METHODS
-        // =========================
-        // =========================
         // SAVE ATTENDANCE
         // =========================
         private async Task SaveAttendanceAsync(
@@ -595,6 +600,76 @@ namespace Services.Service
 
                 throw;
             }
+        }
+
+        private async Task UpdateDailyAttendanceAsync(
+            string sn,
+            string pin,
+            DateTime punchTime)
+        {
+            var date = punchTime.Date;
+
+            var sql = @"
+                        DECLARE @First DATETIME2;
+                        DECLARE @Last DATETIME2;
+                        DECLARE @Count INT;
+
+                        SELECT 
+                            @First = MIN(PunchTime),
+                            @Last = MAX(PunchTime),
+                            @Count = COUNT(*)
+                        FROM AttendanceLogs
+                        WHERE SN = @SN
+                          AND PIN = @PIN
+                          AND CAST(PunchTime AS DATE) = @Date;
+
+                        IF EXISTS (
+                            SELECT 1 
+                            FROM DailyAttendance
+                            WHERE SN = @SN AND PIN = @PIN AND AttendanceDate = @Date
+                        )
+                        BEGIN
+                            UPDATE DailyAttendance
+                            SET 
+                                FirstCheckIn = @First,
+                                LastCheckOut = @Last,
+                                TotalPunches = @Count,
+                                WorkMinutes = DATEDIFF(MINUTE, @First, @Last),
+                                UpdatedAt = GETDATE()
+                            WHERE SN = @SN AND PIN = @PIN AND AttendanceDate = @Date;
+                        END
+                        ELSE
+                        BEGIN
+                            INSERT INTO DailyAttendance
+                            (
+                                SN,
+                                PIN,
+                                AttendanceDate,
+                                FirstCheckIn,
+                                LastCheckOut,
+                                TotalPunches,
+                                WorkMinutes,
+                                CreatedAt
+                            )
+                            VALUES
+                            (
+                                @SN,
+                                @PIN,
+                                @Date,
+                                @First,
+                                @Last,
+                                @Count,
+                                DATEDIFF(MINUTE, @First, @Last),
+                                GETDATE()
+                            );
+                        END";
+
+            await DBHelper.ExecuteAsync(sql, new
+            {
+                SN = sn,
+                PIN = pin,
+                Date = date
+            });
         }
 
         // =========================

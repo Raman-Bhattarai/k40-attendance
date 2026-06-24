@@ -1,7 +1,6 @@
 ﻿using Microsoft.AspNetCore.Mvc;
 using Services;
 using Services.Service;
-using System.Web;
 
 namespace attendance.Controllers
 {
@@ -26,20 +25,22 @@ namespace attendance.Controllers
                 var result =
                         await _unitOfWork.k40Device.HandleCDataGetAsync(Request.Query);
 
-                if (result == "ERROR")
-                {
-                    return StatusCode(500, result);
-                }
+                if (string.IsNullOrWhiteSpace(result) || result == "ERROR")
+                    return Content("OK", "text/plain");
 
-                return Content(result);
+                var sn = Request.Query["SN"];
+
+                _logger.LogInformation(
+                    "GET:  cdata from device {SN}",
+                    sn.ToString());
+
+                return Content(result, "text/plain");
             }
             catch (Exception ex)
             {
-                _logger.LogError(
-                    ex,
-                    "Controller GET /iclock/cdata failed");
+                _logger.LogError(ex, "GET /iclock/cdata failed");
 
-                return StatusCode(500, "ERROR");
+                return Content("OK", "text/plain");
             }
         }
 
@@ -59,20 +60,22 @@ namespace attendance.Controllers
                             Request.Query,
                             body);
 
-                if (result == "ERROR")
-                {
-                    return StatusCode(500, result);
-                }
+                if (string.IsNullOrWhiteSpace(result) || result == "ERROR")
+                    return Content("OK", "text/plain");
 
-                return Content(result);
+                var sn = Request.Query["SN"];
+
+                _logger.LogInformation(
+                    "POST:  cdata from device {SN}",
+                    sn.ToString());
+
+                return Content(result, "text/plain");
             }
             catch (Exception ex)
             {
-                _logger.LogError(
-                    ex,
-                    "Controller POST /iclock/cdata failed");
+                _logger.LogError(ex, "POST /iclock/cdata failed");
 
-                return StatusCode(500, "ERROR");
+                return Content("OK", "text/plain");
             }
         }
 
@@ -86,13 +89,17 @@ namespace attendance.Controllers
                         HttpContext,
                         Request.Query);
 
-                return Content(result, "text/plain");
+                var sn = Request.Query["SN"];
+
+                _logger.LogInformation(
+                    "GET: getrequest from device {SN}",
+                    sn.ToString());
+
+                return Content(result ?? "OK", "text/plain");
             }
             catch (Exception ex)
             {
-                _logger.LogError(
-                    ex,
-                    "Controller GET /iclock/getrequest failed");
+                _logger.LogError(ex, "GET /iclock/getrequest failed");
 
                 return Content("OK", "text/plain");
             }
@@ -111,15 +118,19 @@ namespace attendance.Controllers
                             Request.Query,
                             body);
 
-                return Content(result);
+                var sn = Request.Query["SN"];
+
+                _logger.LogInformation(
+                    "POST: devicecmd from device {SN}",
+                    sn.ToString());
+
+                return Content(result ?? "OK", "text/plain");
             }
             catch (Exception ex)
             {
-                _logger.LogError(
-                    ex,
-                    "Controller POST /iclock/devicecmd failed");
+                _logger.LogError(ex, "POST /iclock/devicecmd failed");
 
-                return Content("ERROR");
+                return Content("OK", "text/plain");
             }
         }
     }

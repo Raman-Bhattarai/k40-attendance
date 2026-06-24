@@ -136,8 +136,7 @@ namespace Services.Service
                                 PushVersion = @PushVersion,
                                 DeviceOptions = @Options,
                                 Language = @Language,
-                                IsOnline = 1,
-                                LastIPAddress = @IP
+                                IsOnline = 1
                             WHERE SN = @SN
                         END
                         ELSE
@@ -149,7 +148,6 @@ namespace Services.Service
                                 FirstSeenAt,
                                 LastSeenAt,
                                 IPAddress,
-                                LastIPAddress,
                                 PushVersion,
                                 DeviceOptions,
                                 Language,
@@ -162,7 +160,6 @@ namespace Services.Service
                                 @SN,
                                 GETDATE(),
                                 GETDATE(),
-                                @IP,
                                 @IP,
                                 @PushVersion,
                                 @Options,
@@ -188,12 +185,12 @@ namespace Services.Service
         public async Task UpdateDeviceHeartbeatAsync(string sn, string? ip = null)
         {
             var sql = @"
-        UPDATE Devices
-        SET
-            LastSeenAt = GETDATE(),
-            IsOnline = 1,
-            IPAddress = COALESCE(@IP, IPAddress)
-        WHERE SN = @SN";
+                        UPDATE Devices
+                        SET
+                            LastSeenAt = GETDATE(),
+                            IsOnline = 1,
+                            IPAddress = COALESCE(@IP, IPAddress)
+                        WHERE SN = @SN";
 
             await DBHelper.ExecuteAsync(sql, new
             {
@@ -214,7 +211,7 @@ namespace Services.Service
                         (
                             DeviceSN,
                             CommandId,
-                            Command,
+                            CommandText,
                             Event,
                             Message,
                             CreatedAt
